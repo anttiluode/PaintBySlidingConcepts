@@ -33,6 +33,12 @@
   button:hover { background: #262c50; }
   button.on { background: #1d4254; }
   b.v { color: var(--ink); min-width: 2.6em; display: inline-block; }
+  .words { position: relative; flex: 1 1 100%; display: flex; gap: 8px; align-items: center; }
+  .words span { color: var(--dim); font-size: 12px; width: 2.8em; }
+  .words input { flex: 1; min-width: 0; }
+  .menu { position: absolute; left: 3.6em; right: 0; bottom: 100%; z-index: 2; background: #171b33; border: 1px solid var(--edge); border-radius: 8px; max-height: 220px; overflow-y: auto; }
+  .menu div { padding: 4px 10px; cursor: pointer; }
+  .menu div.sel, .menu div:hover { background: #2b3360; }
   @media (max-width: 900px) { #app { grid-template-columns: 1fr; height: auto; } #left { height: 60vh; } }
 </style>
 </head>
@@ -41,7 +47,7 @@
   <div id="left" class="panel">
     <canvas id="sky"></canvas>
     <div id="head"><h1>Paint by sliding concepts</h1>
-      <div>drag: slide the point &nbsp;·&nbsp; right-drag or shift-drag: turn the cloud &nbsp;·&nbsp; wheel: zoom</div></div>
+      <div>press where the road starts, let go where it stops &nbsp;·&nbsp; right-drag or shift-drag: turn the cloud &nbsp;·&nbsp; wheel: zoom</div></div>
     <div id="mix"></div>
   </div>
   <div id="right" class="panel">
@@ -52,7 +58,10 @@
     <div class="row">
       <button id="prev">◀</button><button id="play">Play</button><button id="next">▶</button>
       <label class="small">speed<input type="range" id="fps" min="1" max="24" value="8"></label>
-      <button id="film">Save film</button><button id="black">Black</button>
+      <button id="black">Black</button></div>
+    <div class="row">
+      <button id="gif">Save GIF</button><button id="mp4">Save MP4</button>
+      <label class="small"><input type="checkbox" id="whole">whole session (off: the road you are looking at)</label>
     </div>
     <div class="row"><label>images between<input type="range" id="between" min="0" max="60" value="6"><b class="v" id="v_between">6</b></label></div>
     <div class="row">
@@ -64,8 +73,11 @@
       <label class="small"><input type="checkbox" id="sealed" checked>sealed</label>
       <button id="again">Paint this spot</button><button id="stop">Stop</button>
     </div>
-    <div class="row"><input type="text" id="word" list="list" placeholder="slide to a word…"><datalist id="list"></datalist>
-      <button id="go">Go</button><button id="centre">Centre view on point</button></div>
+    <div class="row">
+      <div class="words"><span>from</span><input type="text" id="from" autocomplete="off" placeholder="words, separated by commas (empty: where the point is)"><div class="menu" hidden></div></div>
+      <div class="words"><span>to</span><input type="text" id="to" autocomplete="off" placeholder="galaxy, motorcycle"><div class="menu" hidden></div></div>
+    </div>
+    <div class="row"><button id="go">Go</button><button id="swap">Swap from and to</button><button id="centre">Centre view on point</button></div>
     <div id="status">loading the cloud…</div>
   </div>
 </div>
@@ -174,13 +186,52 @@ async function post(url, body) {
   if (out.ok === false) $('status').textContent = out.error;
   return out;
 }
-function send(path) {
-  follow = true;
-  post('/paint', {...settings(), path: path.map(([mix, d]) => ({mix: Object.entries(mix).map(([i, w]) => [+i, w]), d}))});
+function send(ends) {                                 // [start, stop], or one spot
+  halt(); follow = true;
+  post('/paint', {...settings(), path: ends.map(mix => ({mix: Object.entries(mix).map(([i, w]) => [+i, w])}))});
 }
-function slideTo(mix) {                               // a straight road from here to there
-  const a = at; at = mix; trail = [a, mix]; dirty = true;
-  send([[a, 0], [mix, 1]]);
+function goRoad(a, b) { at = b; trail = [a, b]; dirty = true; send([a, b]); }
+function blendOf(text) {                              // "galaxy, motorcycle" -> equal parts of each
+  const names = text.split(',').map(s => s.trim().toLowerCase()).filter(Boolean), mix = {};
+  for (const n of names) {
+    const i = index.get(n);
+    if (i === undefined) { $('status').textContent = `“${n}” is not in the cloud`; return null; }
+    mix[i] = (mix[i] || 0) + 1 / names.length;
+  }
+  return mix;
+}
+for (const box of document.querySelectorAll('.words')) {      // suggestions for the word after the last comma
+  const input = box.querySelector('input'), menu = box.querySelector('.menu');
+  let found = [], sel = 0;
+  const close = () => { menu.hidden = true; found = []; };
+  const pick = w => {
+    const head = input.value.slice(0, input.value.lastIndexOf(',') + 1);
+    input.value = (head ? head + ' ' : '') + w; close(); input.focus();
+  };
+  const fill = () => {
+    menu.textContent = '';
+    found.forEach((w, n) => {
+      const d = document.createElement('div'); d.textContent = w; if (n === sel) d.className = 'sel';
+      d.onpointerdown = e => { e.preventDefault(); pick(w); };
+      menu.appendChild(d);
+    });
+    menu.hidden = !found.length;
+  };
+  input.oninput = () => {
+    const q = input.value.slice(input.value.lastIndexOf(',') + 1).trim().toLowerCase();
+    found = q.length < 2 ? [] : words.filter(w => w.startsWith(q)).sort((a, b) => a.length - b.length).slice(0, 12);
+    sel = 0; fill();
+  };
+  input.onkeydown = e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (found.length) { e.preventDefault(); sel = (sel + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length; fill(); }
+    } else if (e.key === 'Enter') {
+      const q = input.value.slice(input.value.lastIndexOf(',') + 1).trim().toLowerCase();
+      if (found.length && found[sel] !== q) pick(found[sel]); else { close(); $('go').click(); }
+    } else if (e.key === 'Tab' && found.length) pick(found[sel]);
+    else if (e.key === 'Escape') close();
+  };
+  input.onblur = close;
 }
 
 const local = e => { const b = sky.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
@@ -192,27 +243,21 @@ sky.addEventListener('pointerdown', e => {
   if (e.button !== 0 || e.shiftKey) { drag = {turn: true, x, y}; return; }
   halt(); follow = true;
   const [ax, ay] = view()(...pos(at)), far = Math.hypot(x - ax, y - ay);
-  if (far < 13) { drag = {x, y, path: [[at, 0]]}; trail = [at]; }          // picked the point up
-  else {                                                                 // a road from where it was
-    const first = blendAt(x, y, true);
-    drag = {x, y, path: [[at, 0], [first, far]]}; trail = [at, first]; at = first;
-  }
-  dirty = true;
+  const start = far < 13 ? at : blendAt(x, y, true);       // on the point: go on from it
+  drag = {x, y, x0: x, y0: y, start}; trail = [start]; at = start; dirty = true;
 });
 sky.addEventListener('pointermove', e => {
   if (!words.length) return;
   const [x, y] = local(e);
   if (!drag) { const [d, i] = nearestOnScreen(x, y, 1)[0]; const h = d < 10 ? i : null; if (h !== hover) { hover = h; dirty = true; } return; }
   if (drag.turn) { yaw += (x - drag.x) * 0.006; pitch = Math.max(-1.5, Math.min(1.5, pitch + (y - drag.y) * 0.006)); }
-  else {
-    const step = Math.hypot(x - drag.x, y - drag.y);
-    if (step < 4 || drag.path.length >= 3900) return;
-    at = blendAt(x, y, false);
-    drag.path.push([at, drag.path[drag.path.length-1][1] + step]); trail.push(at);
+  else {                                                    // one straight road, however you wander
+    at = Math.hypot(x - drag.x0, y - drag.y0) < 5 ? drag.start : blendAt(x, y, false);
+    trail = [drag.start, at];
   }
   drag.x = x; drag.y = y; dirty = true;
 });
-sky.addEventListener('pointerup', () => { if (drag && !drag.turn) send(drag.path); drag = null; });
+sky.addEventListener('pointerup', () => { if (drag && !drag.turn) { if (at === drag.start) send([at]); else send([drag.start, at]); } drag = null; });
 sky.addEventListener('pointercancel', () => { drag = null; });
 sky.addEventListener('wheel', e => { e.preventDefault(); zoom = Math.max(0.3, Math.min(40, zoom * Math.exp(-e.deltaY * 0.0012))); dirty = true; }, {passive: false});
 new ResizeObserver(() => {
@@ -244,19 +289,26 @@ for (const id of ['between', 'words', 'picture']) $(id).oninput = () => $('v_' +
 $('again').onclick = () => { trail = []; send([[at, 0]]); };
 $('stop').onclick = () => post('/stop');
 $('black').onclick = () => { $('pic').classList.toggle('black'); $('black').classList.toggle('on'); };
-$('film').onclick = async () => { const r = await post('/film', {fps: +$('fps').value}); if (r.ok) $('status').textContent = `saved ${r.files.join(', ')} in ${r.folder}`; };
+async function save(kind) {
+  const whole = $('whole').checked;
+  if (!frames.length) { $('status').textContent = 'nothing painted yet'; return; }
+  $('status').textContent = `making the ${kind.toUpperCase()}…`;
+  const r = await post('/film', {kind, fps: +$('fps').value, road: whole ? null : frames[shown].road});
+  if (!r.ok) return;
+  const a = document.createElement('a'); a.href = '/file?name=' + encodeURIComponent(r.file); a.download = r.file;
+  document.body.appendChild(a); a.click(); a.remove();
+  $('status').textContent = `saved ${r.file} (${r.pictures} pictures), also in ${r.folder}`;
+}
+$('gif').onclick = () => save('gif');
+$('mp4').onclick = () => save('mp4');
 $('centre').onclick = () => { centre = pos(at); dirty = true; };
 $('go').onclick = () => {
-  const i = index.get($('word').value.trim().toLowerCase());
-  if (i === undefined) $('status').textContent = 'that word is not in the cloud'; else slideTo({[i]: 1});
+  const a = $('from').value.trim() ? blendOf($('from').value) : at, b = $('to').value.trim() ? blendOf($('to').value) : null;
+  if (!a) return;
+  if ($('to').value.trim()) { if (b) goRoad(a, b); }
+  else { at = a; trail = []; dirty = true; send([a]); }          // only a start: paint it
 };
-$('word').onkeydown = e => { if (e.key === 'Enter') $('go').click(); };
-$('word').oninput = () => {
-  const q = $('word').value.trim().toLowerCase(), list = $('list'); list.textContent = '';
-  if (q.length < 2) return;
-  for (const w of words.filter(w => w.startsWith(q)).slice(0, 15)) list.appendChild(new Option(w));
-};
-
+$('swap').onclick = () => { [$('from').value, $('to').value] = [$('to').value, $('from').value]; };
 let said = '';
 async function poll() {
   try {

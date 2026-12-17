@@ -3,8 +3,8 @@
     python3.13 paint.py             then http://127.0.0.1:8040
     python3.13 paint.py --tiny      random tiny models, to check the plumbing without downloads
 
-A spot is a blend of concept states after block 8 of the Qwen that FLUX.2 klein reads. You choose the blend by
-where you drag; the pictures in between are spaced evenly along the path you drew. Qwen and FLUX do not fit on a
+A spot is a blend of concept states after block 8 of the Qwen that FLUX.2 klein reads. A road is one straight
+line from a start to a stop, each chosen by dragging or by naming words; the pictures are spaced evenly on it. Qwen and FLUX do not fit on a
 12 GB card together, so Qwen first reads every spot of a path, then FLUX paints them one by one.
 """
 import argparse
@@ -25,7 +25,6 @@ from PIL import Image
 import harvest
 import painter
 import qwen
-from img_knob import write_animation
 from space import Space
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,19 +46,14 @@ def fenced_words(fence, out_dir):
     return path
 
 
-def along(path, n):
-    """`n` blends spaced evenly by the drawn distance, the last one at the end of the path.
-    path: [(blend {word index: weight}, distance from the start)], at least one long."""
-    if len(path) == 1:
-        return [path[0][0]]
-    total = path[-1][1]
-    out, j = [], 0
-    for k in range(1, n + 1):
-        t = total * k / n
-        while j < len(path) - 2 and path[j + 1][1] < t:
-            j += 1
-        (a, da), (b, db) = path[j], path[j + 1]
-        f = min(max((t - da) / (db - da), 0.0), 1.0) if db > da else 1.0
+def road(ends, between):
+    """The blends to paint: the start, `between` even steps, the stop. One picture if there is nowhere to go."""
+    a, b = ends[0], ends[-1]
+    if a.keys() == b.keys() and all(abs(a[i] - b[i]) < 1e-6 for i in a):
+        return [a]
+    out = []
+    for k in range(between + 2):
+        f = k / (between + 1)
         mix = {i: (1 - f) * a.get(i, 0.0) + f * b.get(i, 0.0) for i in set(a) | set(b)}
         out.append({i: w for i, w in mix.items() if w > 1e-6})
     return out
@@ -85,6 +79,7 @@ class Studio:
         self.lock = threading.Lock()
         self.jobs = queue.Queue()
         self.frames, self.count, self.pending = [], 0, 0
+        self.roads, self.road = {}, 0       # road number -> its picture files
         self.stops, self.status = 0, 'drag the point, then let go'
 
     # ------------------------------------------------------------------ what the page asks for
@@ -94,27 +89,26 @@ class Studio:
         return dict(words=self.sp.words, pos=np.round(P, 4).ravel().tolist(), start=self.start)
 
     def submit(self, c):
-        """A path from the page: [{mix: [[word index, weight], ...], d: distance}], plus the settings."""
-        path, last = [], 0.0
-        for step in list(c['path'])[:4000]:
+        """A road from the page: path = [start] or [start, stop], each {mix: [[word index, weight], ...]}, plus the
+        settings. A new road replaces whatever is still being painted."""
+        if not 1 <= len(c['path']) <= 2:
+            return dict(ok=False, error='a road has a start and a stop')
+        path = []
+        for step in c['path']:
             mix = {int(i): float(w) for i, w in step['mix'] if 0 <= int(i) < len(self.sp.words) and float(w) > 0}
             total = sum(mix.values())
-            d = float(step['d'])
-            if not mix or not np.isfinite(total) or not np.isfinite(d):
-                return dict(ok=False, error='bad path')
-            last = max(last, d)
-            path.append(({i: w / total for i, w in mix.items()}, last))
-        if not path:
-            return dict(ok=False, error='empty path')
+            if not mix or not np.isfinite(total):
+                return dict(ok=False, error='bad road')
+            path.append({i: w / total for i, w in mix.items()})
         job = dict(path=path, between=int(np.clip(int(c.get('between', 6)), 0, MOST_BETWEEN)),
                    words=float(np.clip(float(c.get('words', 1.0)), 0.0, 3.0)),
                    picture=float(np.clip(float(c.get('picture', 1.0)), 0.0, 2.5)),
                    sealed=bool(c.get('sealed', True)), seed=int(c.get('seed', 42)) % 2 ** 31)
         with self.lock:
-            if self.pending >= 4:
-                return dict(ok=False, error='still painting: wait, or press Stop')
+            self.stops += 1                          # the newest road wins
+            self.road += 1
             self.pending += 1
-            job['stops'] = self.stops
+            job['stops'], job['road'] = self.stops, self.road
         self.jobs.put(job)
         return dict(ok=True)
 
@@ -140,7 +134,7 @@ class Studio:
 
     def paint(self, job):
         stopped = lambda: job['stops'] != self.stops
-        mixes = along(job['path'], job['between'] + 1)
+        mixes = road(job['path'], job['between'])
         ready = []
         for n, mix in enumerate(mixes):
             if stopped():
@@ -175,8 +169,9 @@ class Studio:
         buf = io.BytesIO()
         img.save(buf, format='JPEG', quality=90)
         with self.lock:
+            self.roads.setdefault(job['road'], []).append(name)
             self.frames = (self.frames + [dict(
-                i=self.count, label=label, nearest=meaning, mix=[[i, round(w, 5)] for i, w in mix.items()],
+                i=self.count, road=job['road'], label=label, nearest=meaning, mix=[[i, round(w, 5)] for i, w in mix.items()],
                 seconds=round(seconds, 1),
                 img='data:image/jpeg;base64,' + base64.b64encode(buf.getvalue()).decode('ascii'))])[-400:]
             self.count += 1
@@ -200,17 +195,34 @@ class Studio:
             self.work_one()
 
     def film(self, c):
-        names = sorted(n for n in os.listdir(self.folder) if n.startswith('frame_'))[-600:]
+        """One GIF or one MP4 of the road `road`, or of the whole session when no road is given."""
+        kind = c.get('kind')
+        if kind not in ('gif', 'mp4'):
+            return dict(ok=False, error='gif or mp4')
+        with self.lock:
+            if c.get('road') is None:
+                names = [n for road in sorted(self.roads) for n in self.roads[road]]
+                what = 'session'
+            else:
+                names = list(self.roads.get(int(c['road']), []))
+                what = f'road{int(c["road"]):03d}'
         if len(names) < 2:
             return dict(ok=False, error='paint at least two pictures first')
         images = [Image.open(os.path.join(self.folder, n)).convert('RGB') for n in names]
         fps = int(np.clip(int(c.get('fps', 8)), 1, 30))
-        stamp, out = time.strftime('%H%M%S'), []
-        for p in write_animation(self.folder, images, fps=fps, loop=False):
-            to = os.path.join(self.folder, f'film_{stamp}{os.path.splitext(p)[1]}')
-            os.replace(p, to)
-            out.append(os.path.basename(to))
-        return dict(ok=True, files=out, folder=self.folder)
+        name = f'{what}_{time.strftime("%H%M%S")}.{kind}'
+        path = os.path.join(self.folder, name)
+        if kind == 'gif':
+            images[0].save(path, save_all=True, append_images=images[1:], duration=int(round(1000 / fps)), loop=0)
+        else:
+            try:
+                import imageio.v2 as imageio
+                with imageio.get_writer(path, fps=fps, codec='libx264', quality=8) as w:
+                    for im in images:
+                        w.append_data(np.asarray(im))
+            except Exception as e:
+                return dict(ok=False, error=f'no MP4 ({type(e).__name__}: {e}). pip install imageio imageio-ffmpeg')
+        return dict(ok=True, file=name, folder=self.folder, pictures=len(images))
 
 
 def handler(app, cloud):
@@ -239,6 +251,13 @@ def handler(app, cloud):
                 self.send(cloud)
             elif url.path == '/frames':
                 self.json(app.new_frames(int(parse_qs(url.query).get('after', ['-1'])[0])))
+            elif url.path == '/file':
+                name = os.path.basename(parse_qs(url.query).get('name', [''])[0])
+                path = os.path.join(app.folder, name)
+                if not name.endswith(('.gif', '.mp4')) or not os.path.isfile(path):
+                    return self.send(b'', 'text/plain', 404)
+                with open(path, 'rb') as f:
+                    self.send(f.read(), 'video/mp4' if name.endswith('.mp4') else 'image/gif')
             elif url.path == '/':
                 with open(os.path.join(HERE, 'static', 'index.html'), 'rb') as f:
                     self.send(f.read(), 'text/html; charset=utf-8')

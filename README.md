@@ -21,28 +21,23 @@ Qwen once.
 
 | | |
 | --- | --- |
-| drag | slide the point; let go and your path is painted |
-| click a star | a straight road from where you are to that word |
+| press, drag, let go | one straight road from where you pressed to where you let go. Press on the point to go on from it |
+| click | one picture of that spot |
+| from, to | type words; separate several with commas to mix them in equal parts; then Go |
 | right-drag or shift-drag, wheel | turn and zoom the cloud |
-| images between | how many pictures lie between the start and the end of a path (0 to 60) |
+| images between | how many pictures lie between the start and the stop (0 to 60); both ends are always painted |
 | slide through, Play, ◀ ▶ | move back and forth through what was painted |
 | noise seed | the same spot, another picture; keep it fixed to see only the concept change |
 | knob: words, knob: picture | contrast on what FLUX reads, and inside FLUX |
-| slide to a word | type a word and go there |
-| Save film | GIF and MP4 of the pictures of this session |
+| Save GIF, Save MP4 | the road you are looking at, or the whole session; downloads and stays in `runs/` |
 
-It does not repaint while your finger is still down. Qwen reads the spots and FLUX paints them, and on a 12 GB
-card they take turns, so each path costs a moment for the change of models before the first picture.
+It paints after you let go, not while you drag. Qwen reads the spots and FLUX paints them, and on a 12 GB
+card they take turns, so each road costs a moment for the change of models before the first picture.
 
-## Remember: a road starts where the point already is
+## One road at a time
 
-Every move is painted as a road from where the point **was** to where you put it. The first pictures of a road
-still look like the old place. That is not a memory, it is the way there.
-
-So to morph from one thing to another, **move to the starting picture first, in one step**:
-
-1. Set **images between** to **0** and go to the start (say "painting"). One picture is painted.
-2. Raise **images between** and go to the target (say "motorcycle"). Now you get the morph between those two.
+A road has a start and a stop and nothing else. A new road replaces one that is still being painted, so wait
+for a long one to finish before you click again.
 
 The same words with the same **noise seed** paint the same picture again. Change the seed for a new one.
 
@@ -50,13 +45,13 @@ The same words with the same **noise seed** paint the same picture again. Change
 
 A star is one word: the state Qwen holds for it after block 8. Between stars the point is a blend of the six
 nearest on your screen, the nearer the stronger. Turning the cloud changes which stars are near each other on the
-screen, so the same stroke from another angle is another road.
+screen, so the same drag from another angle is another road.
 
 The 3D cloud is a flattening (the first three principal components) of a space with 2560 directions. Stars that
 look close need not be close in Qwen, which is why a short stroke can sometimes change the picture a lot. Under
 the picture are the words Qwen itself finds nearest to the spot.
 
-In-betweens are spaced evenly along the line you drew. All pictures of a path share one noise seed, which is why
+In-betweens are equal steps in the blend from start to stop. All pictures of a road share one noise seed, which is why
 the layout tends to stay while the subject changes.
 
 ## Guards
