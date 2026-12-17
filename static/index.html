@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paint by sliding concepts</title>
+<style>
+  :root { color-scheme: dark; --edge: rgba(140,160,255,.18); --ink: #e9ecff; --dim: #8e96c4; --hot: #ffd9a8; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #04050b; color: var(--ink); font: 14px system-ui, sans-serif; }
+  #app { display: grid; grid-template-columns: minmax(0,1fr) clamp(320px, 40vw, 780px); gap: 12px; padding: 12px; height: 100%; }
+  .panel { border: 1px solid var(--edge); border-radius: 14px; background: #0c0f1e; }
+  #left { position: relative; overflow: hidden; min-height: 0; }
+  #sky { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+  #head { position: absolute; left: 14px; top: 10px; pointer-events: none; text-shadow: 0 0 6px #000; }
+  #head h1 { margin: 0; font: 600 22px Georgia, serif; }
+  #head div { color: var(--dim); font-size: 12px; }
+  #mix { position: absolute; left: 14px; bottom: 10px; color: var(--hot); pointer-events: none; text-shadow: 0 0 6px #000; }
+  #right { display: flex; flex-direction: column; gap: 8px; padding: 12px; min-height: 0; overflow-y: auto; }
+  #picwrap { flex: 1 1 auto; min-height: 220px; display: flex; align-items: center; justify-content: center; }
+  #pic { width: 100%; height: 100%; object-fit: contain; border-radius: 10px; }
+  #pic:not([src]) { visibility: hidden; }
+  #pic.black { visibility: hidden; }
+  #label { color: var(--hot); min-height: 1.3em; }
+  #nearest, #status { color: var(--dim); font-size: 12px; min-height: 1.3em; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .row label { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 12px; flex: 1 1 200px; }
+  .row label.small { flex: 0 0 auto; }
+  input[type=range] { flex: 1; min-width: 60px; accent-color: #9fb0ff; }
+  input[type=text], input[type=number] { background: #171b33; border: 1px solid var(--edge); border-radius: 8px; color: var(--ink); padding: 6px 8px; }
+  input[type=number] { width: 90px; }
+  button { background: #1a1f3a; border: 1px solid var(--edge); color: var(--ink); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button:hover { background: #262c50; }
+  button.on { background: #1d4254; }
+  b.v { color: var(--ink); min-width: 2.6em; display: inline-block; }
+  @media (max-width: 900px) { #app { grid-template-columns: 1fr; height: auto; } #left { height: 60vh; } }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="left" class="panel">
+    <canvas id="sky"></canvas>
+    <div id="head"><h1>Paint by sliding concepts</h1>
+      <div>drag: slide the point &nbsp;·&nbsp; right-drag or shift-drag: turn the cloud &nbsp;·&nbsp; wheel: zoom</div></div>
+    <div id="mix"></div>
+  </div>
+  <div id="right" class="panel">
+    <div id="picwrap"><img id="pic" alt="the painting"></div>
+    <div id="label"></div>
+    <div id="nearest"></div>
+    <div class="row"><label>slide through<input type="range" id="scrub" min="0" max="0" value="0"></label><span id="of">0 / 0</span></div>
+    <div class="row">
+      <button id="prev">◀</button><button id="play">Play</button><button id="next">▶</button>
+      <label class="small">speed<input type="range" id="fps" min="1" max="24" value="8"></label>
+      <button id="film">Save film</button><button id="black">Black</button>
+    </div>
+    <div class="row"><label>images between<input type="range" id="between" min="0" max="60" value="6"><b class="v" id="v_between">6</b></label></div>
+    <div class="row">
+      <label>knob: words<input type="range" id="words" min="0" max="3" step="0.05" value="1"><b class="v" id="v_words">1</b></label>
+      <label>knob: picture<input type="range" id="picture" min="0" max="2.5" step="0.05" value="1"><b class="v" id="v_picture">1</b></label>
+    </div>
+    <div class="row">
+      <label class="small">noise seed<input type="number" id="seed" value="42" min="0"></label>
+      <label class="small"><input type="checkbox" id="sealed" checked>sealed</label>
+      <button id="again">Paint this spot</button><button id="stop">Stop</button>
+    </div>
+    <div class="row"><input type="text" id="word" list="list" placeholder="slide to a word…"><datalist id="list"></datalist>
+      <button id="go">Go</button><button id="centre">Centre view on point</button></div>
+    <div id="status">loading the cloud…</div>
+  </div>
+</div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const sky = $('sky'), g = sky.getContext('2d');
+let words = [], P = [], colour = [], index = new Map();
+let yaw = 0.5, pitch = 0.25, zoom = 1, centre = [0, 0, 0];
+let at = {}, trail = [], scr = null, hover = null, drag = null, dirty = true, W = 0, H = 0;
+let frames = [], shown = -1, last = -1, playing = null, follow = true;
+
+function pos(mix) {                                   // where a blend is drawn
+  const p = [0, 0, 0];
+  for (const [i, w] of Object.entries(mix)) for (let k = 0; k < 3; k++) p[k] += w * P[3 * i + k];
+  return p;
+}
+function view() {
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const s = Math.min(W, H) * 0.42 * zoom;
+  return (x, y, z) => {
+    x -= centre[0]; y -= centre[1]; z -= centre[2];
+    const a = cy * x + sy * z, c = -sy * x + cy * z;
+    const b = cp * y - sp * c, d = sp * y + cp * c;
+    return [W / 2 + a * s, H / 2 - b * s, d];
+  };
+}
+function project() {
+  const f = view(); scr = new Float32Array(words.length * 3);
+  for (let i = 0; i < words.length; i++) scr.set(f(P[3*i], P[3*i+1], P[3*i+2]), 3 * i);
+}
+function nearestOnScreen(x, y, k) {
+  const best = [];                                    // [distance, index], nearest first
+  for (let i = 0; i < words.length; i++) {
+    const dx = scr[3*i] - x, dy = scr[3*i+1] - y, d = dx*dx + dy*dy;
+    if (best.length < k || d < best[best.length-1][0]) {
+      let j = best.length; while (j > 0 && best[j-1][0] > d) j--;
+      best.splice(j, 0, [d, i]); if (best.length > k) best.pop();
+    }
+  }
+  return best.map(([d, i]) => [Math.sqrt(d), i]);
+}
+function blendAt(x, y, snap) {                        // the stars under the pointer, the nearer the stronger
+  const near = nearestOnScreen(x, y, 7);
+  if (snap && near[0][0] < 6) return {[near[0][1]]: 1};
+  const R = Math.max(near[near.length-1][0], 2), mix = {};
+  let total = 0;
+  for (const [d0, i] of near.slice(0, -1)) {
+    const d = Math.min(Math.max(d0, 1), R);
+    const w = ((R - d) / (R * d)) ** 2;               // fades to nothing at R, so stars come and go smoothly
+    if (w > 0) { mix[i] = w; total += w; }
+  }
+  if (!total) return {[near[0][1]]: 1};
+  for (const i in mix) mix[i] /= total;
+  return mix;
+}
+const top3 = mix => Object.entries(mix).sort((a, b) => b[1] - a[1]).slice(0, 3)
+  .map(([i, w]) => `${words[i]} ${Math.round(100 * w)}%`).join('  +  ');
+
+function draw() {
+  requestAnimationFrame(draw);
+  if (!dirty || !words.length) return;
+  dirty = false;
+  const r = devicePixelRatio || 1;
+  g.setTransform(r, 0, 0, r, 0, 0);
+  g.clearRect(0, 0, W, H);
+  project();
+  for (let i = 0; i < words.length; i++) {
+    const x = scr[3*i], y = scr[3*i+1];
+    if (x < 0 || y < 0 || x > W || y > H) continue;
+    const s = scr[3*i+2] > 0 ? 2.4 : 1.6;
+    g.fillStyle = colour[i]; g.fillRect(x - s / 2, y - s / 2, s, s);
+  }
+  const f = view();
+  if (trail.length > 1) {
+    g.strokeStyle = 'rgba(255,217,168,.7)'; g.lineWidth = 1.5; g.beginPath();
+    trail.forEach((m, n) => { const [x, y] = f(...pos(m)); n ? g.lineTo(x, y) : g.moveTo(x, y); });
+    g.stroke();
+  }
+  const [px, py] = f(...pos(at));
+  g.font = '12px system-ui'; g.textAlign = 'center';
+  const names = new Map(nearestOnScreen(px, py, 8).map(([, i]) => [i, '#dfe4ff']));
+  for (const i in at) names.set(+i, at[i] > 0.2 ? '#fff' : '#dfe4ff');
+  if (hover !== null) names.set(hover, '#7fe3ff');
+  const used = [];
+  for (const [i, c] of [...names].sort((a, b) => (at[b[0]] || 0) - (at[a[0]] || 0))) {
+    const x = scr[3*i], y = scr[3*i+1] - 8;
+    if (used.some(([ux, uy]) => Math.abs(ux - x) < 55 && Math.abs(uy - y) < 13)) continue;
+    used.push([x, y]);
+    g.fillStyle = '#000'; g.fillText(words[i], x + 1, y + 1);
+    g.fillStyle = c; g.fillText(words[i], x, y);
+  }
+  g.strokeStyle = '#fff'; g.lineWidth = 2;
+  g.beginPath(); g.arc(px, py, 11, 0, 7); g.stroke();
+  g.fillStyle = '#ffd9a8'; g.beginPath(); g.arc(px, py, 4, 0, 7); g.fill();
+  $('mix').textContent = top3(at);
+}
+
+function settings() {
+  return {between: +$('between').value, words: +$('words').value, picture: +$('picture').value,
+          sealed: $('sealed').checked, seed: Math.max(0, Math.floor(+$('seed').value || 0))};
+}
+async function post(url, body) {
+  const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
+  const out = await r.json();
+  if (out.ok === false) $('status').textContent = out.error;
+  return out;
+}
+function send(path) {
+  follow = true;
+  post('/paint', {...settings(), path: path.map(([mix, d]) => ({mix: Object.entries(mix).map(([i, w]) => [+i, w]), d}))});
+}
+function slideTo(mix) {                               // a straight road from here to there
+  const a = at; at = mix; trail = [a, mix]; dirty = true;
+  send([[a, 0], [mix, 1]]);
+}
+
+const local = e => { const b = sky.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+sky.addEventListener('contextmenu', e => e.preventDefault());
+sky.addEventListener('pointerdown', e => {
+  if (!words.length) return;
+  sky.setPointerCapture(e.pointerId);
+  const [x, y] = local(e);
+  if (e.button !== 0 || e.shiftKey) { drag = {turn: true, x, y}; return; }
+  halt(); follow = true;
+  const [ax, ay] = view()(...pos(at)), far = Math.hypot(x - ax, y - ay);
+  if (far < 13) { drag = {x, y, path: [[at, 0]]}; trail = [at]; }          // picked the point up
+  else {                                                                 // a road from where it was
+    const first = blendAt(x, y, true);
+    drag = {x, y, path: [[at, 0], [first, far]]}; trail = [at, first]; at = first;
+  }
+  dirty = true;
+});
+sky.addEventListener('pointermove', e => {
+  if (!words.length) return;
+  const [x, y] = local(e);
+  if (!drag) { const [d, i] = nearestOnScreen(x, y, 1)[0]; const h = d < 10 ? i : null; if (h !== hover) { hover = h; dirty = true; } return; }
+  if (drag.turn) { yaw += (x - drag.x) * 0.006; pitch = Math.max(-1.5, Math.min(1.5, pitch + (y - drag.y) * 0.006)); }
+  else {
+    const step = Math.hypot(x - drag.x, y - drag.y);
+    if (step < 4 || drag.path.length >= 3900) return;
+    at = blendAt(x, y, false);
+    drag.path.push([at, drag.path[drag.path.length-1][1] + step]); trail.push(at);
+  }
+  drag.x = x; drag.y = y; dirty = true;
+});
+sky.addEventListener('pointerup', () => { if (drag && !drag.turn) send(drag.path); drag = null; });
+sky.addEventListener('pointercancel', () => { drag = null; });
+sky.addEventListener('wheel', e => { e.preventDefault(); zoom = Math.max(0.3, Math.min(40, zoom * Math.exp(-e.deltaY * 0.0012))); dirty = true; }, {passive: false});
+new ResizeObserver(() => {
+  const r = devicePixelRatio || 1; W = sky.clientWidth; H = sky.clientHeight;
+  sky.width = W * r; sky.height = H * r; dirty = true;
+}).observe(sky);
+
+function show(n) {
+  if (!frames.length) return;
+  shown = Math.max(0, Math.min(frames.length - 1, n));
+  const f = frames[shown];
+  $('pic').src = f.img; $('label').textContent = f.label;
+  $('nearest').textContent = 'Qwen’s nearest words here: ' + f.nearest.join(', ');
+  $('scrub').max = frames.length - 1; $('scrub').value = shown;
+  $('of').textContent = `${shown + 1} / ${frames.length}`;
+  if (!follow && !drag) { at = Object.fromEntries(f.mix); dirty = true; }    // the point walks back with you
+}
+function halt() { clearInterval(playing); playing = null; $('play').classList.remove('on'); $('play').textContent = 'Play'; }
+$('scrub').oninput = () => { halt(); follow = false; show(+$('scrub').value); };
+$('prev').onclick = () => { halt(); follow = false; show(shown - 1); };
+$('next').onclick = () => { halt(); follow = false; show(shown + 1); };
+$('play').onclick = () => {
+  if (playing) return halt();
+  follow = false; $('play').classList.add('on'); $('play').textContent = 'Pause';
+  playing = setInterval(() => show(shown + 1 >= frames.length ? 0 : shown + 1), 1000 / +$('fps').value);
+};
+$('fps').oninput = () => { if (playing) { halt(); $('play').click(); } };
+for (const id of ['between', 'words', 'picture']) $(id).oninput = () => $('v_' + id).textContent = $(id).value;
+$('again').onclick = () => { trail = []; send([[at, 0]]); };
+$('stop').onclick = () => post('/stop');
+$('black').onclick = () => { $('pic').classList.toggle('black'); $('black').classList.toggle('on'); };
+$('film').onclick = async () => { const r = await post('/film', {fps: +$('fps').value}); if (r.ok) $('status').textContent = `saved ${r.files.join(', ')} in ${r.folder}`; };
+$('centre').onclick = () => { centre = pos(at); dirty = true; };
+$('go').onclick = () => {
+  const i = index.get($('word').value.trim().toLowerCase());
+  if (i === undefined) $('status').textContent = 'that word is not in the cloud'; else slideTo({[i]: 1});
+};
+$('word').onkeydown = e => { if (e.key === 'Enter') $('go').click(); };
+$('word').oninput = () => {
+  const q = $('word').value.trim().toLowerCase(), list = $('list'); list.textContent = '';
+  if (q.length < 2) return;
+  for (const w of words.filter(w => w.startsWith(q)).slice(0, 15)) list.appendChild(new Option(w));
+};
+
+let said = '';
+async function poll() {
+  try {
+    const r = await (await fetch('/frames?after=' + last)).json();
+    if (r.status !== said) { said = r.status; $('status').textContent = r.status; }
+    for (const f of r.items) { frames.push(f); last = f.i; }
+    if (frames.length > 400) { const cut = frames.length - 400; frames.splice(0, cut); shown = Math.max(0, shown - cut); }
+    if (r.items.length) { if (follow && !playing) show(frames.length - 1); else { $('scrub').max = frames.length - 1; $('of').textContent = `${shown + 1} / ${frames.length}`; } }
+  } catch (e) { said = ''; $('status').textContent = 'Lost the server. Is paint.py still running?'; }
+  setTimeout(poll, 400);
+}
+(async () => {
+  const c = await (await fetch('/cloud')).json();
+  words = c.words; P = c.pos; words.forEach((w, i) => index.set(w, i));
+  colour = words.map((_, i) => `hsl(${Math.round(Math.atan2(P[3*i+1], P[3*i]) * 57.3 + 360) % 360} 75% ${62 + 10 * Math.max(-1, Math.min(1, P[3*i+2]))}%)`);
+  at = {[c.start]: 1}; dirty = true;
+  draw(); poll();
+})();
+</script>
+</body>
+</html>
