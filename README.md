@@ -26,10 +26,11 @@ Qwen once.
 | from, to | type words; separate several with commas to mix them in equal parts; then Go |
 | right-drag or shift-drag, wheel | turn and zoom the cloud |
 | images between | how many pictures lie between the start and the stop (0 to 60); both ends are always painted |
-| slide through, Play, ◀ ▶ | move back and forth through what was painted |
+| slide through, Play, ◀ ▶ | move back and forth through the road you just painted |
 | noise seed | the same spot, another picture; keep it fixed to see only the concept change |
 | knob: words, knob: picture | contrast on what FLUX reads, and inside FLUX |
-| Save GIF, Save MP4 | the road you are looking at, or the whole session; downloads and stays in `runs/` |
+| Reset | start over: clears the pictures, both word boxes and the point (settings stay) |
+| Save GIF, Save MP4 | the road you are looking at, or everything since the last Reset; downloads and stays in `runs/` |
 
 It paints after you let go, not while you drag. Qwen reads the spots and FLUX paints them, and on a 12 GB
 card they take turns, so each road costs a moment for the change of models before the first picture.

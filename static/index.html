@@ -71,7 +71,7 @@
     <div class="row">
       <label class="small">noise seed<input type="number" id="seed" value="42" min="0"></label>
       <label class="small"><input type="checkbox" id="sealed" checked>sealed</label>
-      <button id="again">Paint this spot</button><button id="stop">Stop</button>
+      <button id="again">Paint this spot</button><button id="stop">Stop</button><button id="reset">Reset</button>
     </div>
     <div class="row">
       <div class="words"><span>from</span><input type="text" id="from" autocomplete="off" placeholder="words, separated by commas (empty: where the point is)"><div class="menu" hidden></div></div>
@@ -88,7 +88,7 @@ const sky = $('sky'), g = sky.getContext('2d');
 let words = [], P = [], colour = [], index = new Map();
 let yaw = 0.5, pitch = 0.25, zoom = 1, centre = [0, 0, 0];
 let at = {}, trail = [], scr = null, hover = null, drag = null, dirty = true, W = 0, H = 0;
-let frames = [], shown = -1, last = -1, playing = null, follow = true;
+let start = 0, floor = -1, frames = [], shown = -1, last = -1, playing = null, follow = true;
 
 function pos(mix) {                                   // where a blend is drawn
   const p = [0, 0, 0];
@@ -288,6 +288,14 @@ $('fps').oninput = () => { if (playing) { halt(); $('play').click(); } };
 for (const id of ['between', 'words', 'picture']) $(id).oninput = () => $('v_' + id).textContent = $(id).value;
 $('again').onclick = () => { trail = []; send([[at, 0]]); };
 $('stop').onclick = () => post('/stop');
+$('reset').onclick = async () => {
+  halt(); await post('/reset');
+  floor = last; frames = []; shown = -1; follow = true;          // nothing older than this is shown again
+  $('pic').removeAttribute('src'); $('label').textContent = ''; $('nearest').textContent = '';
+  $('from').value = ''; $('to').value = ''; $('scrub').max = 0; $('scrub').value = 0; $('of').textContent = '0 / 0';
+  at = {[start]: 1}; trail = []; dirty = true;
+  $('status').textContent = 'reset: ready for a new road';
+};
 $('black').onclick = () => { $('pic').classList.toggle('black'); $('black').classList.toggle('on'); };
 async function save(kind) {
   const whole = $('whole').checked;
@@ -314,9 +322,13 @@ async function poll() {
   try {
     const r = await (await fetch('/frames?after=' + last)).json();
     if (r.status !== said) { said = r.status; $('status').textContent = r.status; }
-    for (const f of r.items) { frames.push(f); last = f.i; }
-    if (frames.length > 400) { const cut = frames.length - 400; frames.splice(0, cut); shown = Math.max(0, shown - cut); }
-    if (r.items.length) { if (follow && !playing) show(frames.length - 1); else { $('scrub').max = frames.length - 1; $('of').textContent = `${shown + 1} / ${frames.length}`; } }
+    for (const f of r.items) {
+      last = Math.max(last, f.i);
+      if (f.i <= floor) continue;
+      if (frames.length && f.road !== frames[0].road) { frames = []; shown = -1; }   // one road at a time on show
+      frames.push(f);
+    }
+    if (r.items.length && frames.length) { if (follow && !playing) show(frames.length - 1); else { $('scrub').max = frames.length - 1; $('of').textContent = `${shown + 1} / ${frames.length}`; } }
   } catch (e) { said = ''; $('status').textContent = 'Lost the server. Is paint.py still running?'; }
   setTimeout(poll, 400);
 }
@@ -324,7 +336,7 @@ async function poll() {
   const c = await (await fetch('/cloud')).json();
   words = c.words; P = c.pos; words.forEach((w, i) => index.set(w, i));
   colour = words.map((_, i) => `hsl(${Math.round(Math.atan2(P[3*i+1], P[3*i]) * 57.3 + 360) % 360} 75% ${62 + 10 * Math.max(-1, Math.min(1, P[3*i+2]))}%)`);
-  at = {[c.start]: 1}; dirty = true;
+  start = c.start; at = {[start]: 1}; dirty = true;
   draw(); poll();
 })();
 </script>

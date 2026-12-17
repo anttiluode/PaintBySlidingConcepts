@@ -117,6 +117,13 @@ class Studio:
             self.stops += 1
         return dict(ok=True)
 
+    def reset(self):
+        """Start over: nothing more is painted, and the pictures so far leave the session (files stay)."""
+        with self.lock:
+            self.stops += 1
+            self.frames, self.roads = [], {}
+        return dict(ok=True)
+
     def new_frames(self, after):
         with self.lock:
             return dict(items=[f for f in self.frames if f['i'] > after][:6], status=self.status,
@@ -169,6 +176,8 @@ class Studio:
         buf = io.BytesIO()
         img.save(buf, format='JPEG', quality=90)
         with self.lock:
+            if job['stops'] != self.stops:           # replaced or reset while it was being painted
+                return
             self.roads.setdefault(job['road'], []).append(name)
             self.frames = (self.frames + [dict(
                 i=self.count, road=job['road'], label=label, nearest=meaning, mix=[[i, round(w, 5)] for i, w in mix.items()],
@@ -274,6 +283,8 @@ def handler(app, cloud):
                     self.json(app.submit(body))
                 elif path == '/stop':
                     self.json(app.stop())
+                elif path == '/reset':
+                    self.json(app.reset())
                 elif path == '/film':
                     self.json(app.film(body))
                 else:
