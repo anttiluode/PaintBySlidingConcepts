@@ -34,6 +34,18 @@ Qwen once.
 It does not repaint while your finger is still down. Qwen reads the spots and FLUX paints them, and on a 12 GB
 card they take turns, so each path costs a moment for the change of models before the first picture.
 
+## Remember: a road starts where the point already is
+
+Every move is painted as a road from where the point **was** to where you put it. The first pictures of a road
+still look like the old place. That is not a memory, it is the way there.
+
+So to morph from one thing to another, **move to the starting picture first, in one step**:
+
+1. Set **images between** to **0** and go to the start (say "painting"). One picture is painted.
+2. Raise **images between** and go to the target (say "motorcycle"). Now you get the morph between those two.
+
+The same words with the same **noise seed** paint the same picture again. Change the seed for a new one.
+
 ## What the point is
 
 A star is one word: the state Qwen holds for it after block 8. Between stars the point is a blend of the six
